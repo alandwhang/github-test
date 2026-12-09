@@ -26,6 +26,7 @@ volMult    = input.float(3.0, "爆量：成交量 ≥ 均量的幾倍", step = 0
 wickRatio  = input.float(0.5, "收針：影線至少占整根K棒的比例", step = 0.05, minval = 0, maxval = 1, group = "爆量")
 showSpike  = input.bool(true, "在K棒下方標出每一根爆量", group = "爆量")
 reclaimBars = input.int(8,   "爆量後幾根K棒內收回（0=只看同一根）", minval = 0, group = "爆量")
+showDebug  = input.bool(true, "除錯：標出「殺破，等待收回」與「放棄」", group = "爆量")
 
 // ===== 資料結構 =====
 type Zone
@@ -135,6 +136,11 @@ var int   pendLBar = na   // 最後一根爆量的位置
 var float pendS    = na   // 等待跌回的壓力上緣
 var int   pendSBar = na
 
+dbgLabel(float y, string txt, bool below) =>
+    if showDebug
+        label.new(bar_index, y, txt, style = below ? label.style_label_up : label.style_label_down, color = color.new(color.gray, 20), textcolor = color.white, size = size.tiny)
+    true
+
 if barstate.isconfirmed and not na(minH)
     bool longSig  = false
     bool shortSig = false
@@ -148,6 +154,7 @@ if barstate.isconfirmed and not na(minH)
             longN   := bar_index - pendLBar
             pendL   := na
         else if bar_index - pendLBar >= reclaimBars
+            dbgLabel(low, "放棄\n未收回 " + str.tostring(pendL, format.mintick), true)
             pendL := na
     if not na(pendS)
         if close < pendS
@@ -155,6 +162,7 @@ if barstate.isconfirmed and not na(minH)
             shortN   := bar_index - pendSBar
             pendS    := na
         else if bar_index - pendSBar >= reclaimBars
+            dbgLabel(high, "放棄\n未跌回 " + str.tostring(pendS, format.mintick), false)
             pendS := na
 
     // 2) 這根是爆量，而且殺破支撐 / 突破壓力
@@ -187,12 +195,14 @@ if barstate.isconfirmed and not na(minH)
         else if not na(lvlL) and reclaimBars > 0
             pendL    := na(pendL) ? lvlL : math.min(pendL, lvlL)
             pendLBar := bar_index   // 連續爆量時，從最後一根爆量重新計算期限
+            dbgLabel(low, "殺破，等待收回\n目標 " + str.tostring(pendL, format.mintick) + "（" + str.tostring(reclaimBars) + "根內）", true)
         if sameS
             shortSig := true
             shortN   := 0
         else if not na(lvlS) and reclaimBars > 0
             pendS    := na(pendS) ? lvlS : math.max(pendS, lvlS)
             pendSBar := bar_index
+            dbgLabel(high, "突破，等待跌回\n目標 " + str.tostring(pendS, format.mintick) + "（" + str.tostring(reclaimBars) + "根內）", false)
 
     if longSig
         txtL = longN == 0 ? "爆量收針\n多" : "爆量收回\n多（" + str.tostring(longN) + "根）"
