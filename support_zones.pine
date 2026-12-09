@@ -1,0 +1,123 @@
+//@version=6
+indicator("多點觸碰 支撐/壓力 區間", overlay = true, max_boxes_count = 200, max_labels_count = 200)
+
+// ===== 參數 =====
+leftBars  = input.int(5,     "轉折點：左側K棒數", minval = 1)
+rightBars = input.int(5,     "轉折點：右側K棒數（確認延遲）", minval = 1)
+atrLen    = input.int(14,    "ATR 長度", minval = 1)
+widthMult = input.float(1.0, "區間最大寬度（ATR 倍數）", step = 0.1, minval = 0.1)
+minHMult  = input.float(0.2, "區間最小厚度（ATR 倍數）", step = 0.05, minval = 0)
+minTouch  = input.int(3,     "最少觸碰次數", minval = 2)
+minGap    = input.int(5,     "兩次觸碰最少間隔K棒", minval = 1)
+lookback  = input.int(500,   "多久沒被觸碰就刪除（K棒數）", minval = 50)
+maxZones  = input.int(40,    "最多保留區間數", minval = 5)
+htf       = input.timeframe("240", "大週期（趨勢判斷）")
+htfEmaLen = input.int(50,    "大週期 EMA 長度")
+supColor  = input.color(color.new(color.green, 80),  "支撐顏色")
+resColor  = input.color(color.new(color.red, 80),    "壓力顏色")
+tstColor  = input.color(color.new(color.orange, 75), "測試中顏色")
+
+// ===== 資料結構 =====
+type Zone
+    float top
+    float bottom
+    int   touches
+    int   firstBar
+    int   lastBar
+    box   bx
+    label lb
+
+var array<Zone> zones = array.new<Zone>()
+
+atr      = ta.atr(atrLen)
+ph       = ta.pivothigh(high, leftBars, rightBars)
+pl       = ta.pivotlow(low, leftBars, rightBars)
+pivotBar = bar_index - rightBars
+maxWidth = atr[rightBars] * widthMult
+
+// 把一個轉折點（高點或低點都算）併入最近的區間，或新建區間
+addPivot(float p, int b, float maxW) =>
+    int   bestIdx  = -1
+    float bestDist = na
+    for [i, z] in zones
+        newW = math.max(z.top, p) - math.min(z.bottom, p)
+        if newW <= maxW
+            d = math.abs(p - (z.top + z.bottom) / 2)
+            if na(bestDist) or d < bestDist
+                bestDist := d
+                bestIdx  := i
+    if bestIdx >= 0
+        z = zones.get(bestIdx)
+        z.top    := math.max(z.top, p)
+        z.bottom := math.min(z.bottom, p)
+        if b - z.lastBar >= minGap
+            z.touches += 1
+            z.lastBar := b
+    else
+        zones.push(Zone.new(top = p, bottom = p, touches = 1, firstBar = b, lastBar = b))
+        if zones.size() > maxZones
+            old = zones.shift()
+            box.delete(old.bx)
+            label.delete(old.lb)
+
+if not na(maxWidth)
+    if not na(ph)
+        addPivot(ph, pivotBar, maxWidth)
+    if not na(pl)
+        addPivot(pl, pivotBar, maxWidth)
+
+// 刪除太久沒被觸碰的區間
+if zones.size() > 0
+    for i = zones.size() - 1 to 0
+        z = zones.get(i)
+        if bar_index - z.lastBar > lookback
+            box.delete(z.bx)
+            label.delete(z.lb)
+            zones.remove(i)
+
+// 區間的顯示上下緣（太薄的補到最小厚度）
+zoneTop(Zone z, float minH) =>
+    h = z.top - z.bottom
+    h < minH ? z.top + (minH - h) / 2 : z.top
+zoneBot(Zone z, float minH) =>
+    h = z.top - z.bottom
+    h < minH ? z.bottom - (minH - h) / 2 : z.bottom
+
+minH = atr * minHMult
+
+// 警報：收盤跌破支撐 / 突破壓力
+if barstate.isconfirmed and not na(minH)
+    for z in zones
+        if z.touches >= minTouch
+            t = zoneTop(z, minH)
+            bt = zoneBot(z, minH)
+            if close[1] >= bt and close < bt
+                alert("收盤跌破支撐區 " + str.tostring(bt, format.mintick) + " ~ " + str.tostring(t, format.mintick), alert.freq_once_per_bar_close)
+            if close[1] <= t and close > t
+                alert("收盤突破壓力區 " + str.tostring(bt, format.mintick) + " ~ " + str.tostring(t, format.mintick), alert.freq_once_per_bar_close)
+
+// 繪圖：價格在區間上方=支撐，下方=壓力，在區間內=測試中
+if barstate.islast and not na(minH)
+    for z in zones
+        if z.touches >= minTouch
+            t   = zoneTop(z, minH)
+            bt  = zoneBot(z, minH)
+            col = close > t ? supColor : close < bt ? resColor : tstColor
+            txt = (close > t ? "支撐" : close < bt ? "壓力" : "測試中") + " ×" + str.tostring(z.touches)
+            if na(z.bx)
+                z.bx := box.new(z.firstBar, t, bar_index, bt, border_color = col, bgcolor = col, extend = extend.right)
+                z.lb := label.new(bar_index + 3, (t + bt) / 2, txt, style = label.style_label_left, color = color.new(color.black, 100), textcolor = color.new(col, 0), size = size.small)
+            else
+                box.set_lefttop(z.bx, z.firstBar, t)
+                box.set_rightbottom(z.bx, bar_index, bt)
+                box.set_bgcolor(z.bx, col)
+                box.set_border_color(z.bx, col)
+                label.set_xy(z.lb, bar_index + 3, (t + bt) / 2)
+                label.set_text(z.lb, txt)
+                label.set_textcolor(z.lb, color.new(col, 0))
+
+// 大週期趨勢（右上角表格）
+htfTrend = request.security(syminfo.tickerid, htf, close > ta.ema(close, htfEmaLen) ? 1 : -1, lookahead = barmerge.lookahead_off)
+var table tb = table.new(position.top_right, 1, 1)
+if barstate.islast
+    table.cell(tb, 0, 0, "大週期(" + htf + ") 趨勢：" + (htfTrend == 1 ? "多" : "空"), text_color = color.white, bgcolor = htfTrend == 1 ? color.new(color.green, 30) : color.new(color.red, 30))
