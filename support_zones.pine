@@ -25,6 +25,7 @@ volLongLen = input.int(168,   "爆量：長期均量長度（K棒數，1h圖168�
 volMult    = input.float(3.0, "爆量：成交量 ≥ 均量的幾倍", step = 0.5, minval = 1, group = "爆量")
 wickRatio  = input.float(0.5, "收針：影線至少占整根K棒的比例", step = 0.05, minval = 0, maxval = 1, group = "爆量")
 showSpike  = input.bool(true, "在K棒下方標出每一根爆量", group = "爆量")
+reclaimBars = input.int(8,   "爆量後幾根K棒內收回（0=只看同一根）", minval = 0, group = "爆量")
 
 // ===== 資料結構 =====
 type Zone
@@ -121,33 +122,87 @@ if zones.size() > 0
             zones.remove(i)
 
 
-// 爆量收針：殺破區間引發停損潮，但收盤收回來 → 清槓桿後的反轉機會
+// 爆量收針 / 爆量收回：殺破支撐引發停損潮（爆量），之後收盤站回支撐 → 清槓桿後的反轉機會
 rng       = high - low
 lowerWick = math.min(open, close) - low
 upperWick = high - math.max(open, close)
-bullPin   = isSpike and rng > 0 and lowerWick >= rng * wickRatio
-bearPin   = isSpike and rng > 0 and upperWick >= rng * wickRatio
+lookN     = math.max(reclaimBars, 1)
+hiClose   = ta.highest(close, lookN)[1]   // 最近幾根曾經收在支撐之上 → 這次是「殺破」
+loClose   = ta.lowest(close, lookN)[1]    // 最近幾根曾經收在壓力之下 → 這次是「突破」
 
-// 警報：收盤跌破支撐 / 突破壓力，以及爆量收針訊號
+var float pendL    = na   // 等待收回的支撐下緣
+var int   pendLBar = na   // 最後一根爆量的位置
+var float pendS    = na   // 等待跌回的壓力上緣
+var int   pendSBar = na
+
 if barstate.isconfirmed and not na(minH)
     bool longSig  = false
     bool shortSig = false
-    for z in zones
-        if z.touches >= minTouch
-            t0 = zoneTop(z, minH)
-            b0 = zoneBot(z, minH)
-            // 原本在支撐上方或區間內 → 下影線刺穿支撐下緣 → 收盤收回支撐下緣之上
-            if bullPin and close[1] >= b0 and low < b0 and close > b0
-                longSig := true
-            // 原本在壓力下方或區間內 → 上影線刺穿壓力上緣 → 收盤收回壓力上緣之下
-            if bearPin and close[1] <= t0 and high > t0 and close < t0
-                shortSig := true
+    int  longN    = 0
+    int  shortN   = 0
+
+    // 1) 先看等待中的事件：期限內收盤站回 → 出訊號；超過期限 → 放棄
+    if not na(pendL)
+        if close > pendL
+            longSig := true
+            longN   := bar_index - pendLBar
+            pendL   := na
+        else if bar_index - pendLBar >= reclaimBars
+            pendL := na
+    if not na(pendS)
+        if close < pendS
+            shortSig := true
+            shortN   := bar_index - pendSBar
+            pendS    := na
+        else if bar_index - pendSBar >= reclaimBars
+            pendS := na
+
+    // 2) 這根是爆量，而且殺破支撐 / 突破壓力
+    if isSpike
+        bool  sameL = false
+        bool  sameS = false
+        float lvlL  = na
+        float lvlS  = na
+        for z in zones
+            if z.touches >= minTouch
+                t0 = zoneTop(z, minH)
+                b0 = zoneBot(z, minH)
+                if low < b0 and hiClose >= b0
+                    if close > b0
+                        // 同一根就收回：要有長下影線（收針）
+                        if rng > 0 and lowerWick >= rng * wickRatio
+                            sameL := true
+                    else
+                        // 還沒收回：記下被殺破的支撐中最近（最低）的那個
+                        lvlL := na(lvlL) ? b0 : math.min(lvlL, b0)
+                if high > t0 and loClose <= t0
+                    if close < t0
+                        if rng > 0 and upperWick >= rng * wickRatio
+                            sameS := true
+                    else
+                        lvlS := na(lvlS) ? t0 : math.max(lvlS, t0)
+        if sameL
+            longSig := true
+            longN   := 0
+        else if not na(lvlL) and reclaimBars > 0
+            pendL    := na(pendL) ? lvlL : math.min(pendL, lvlL)
+            pendLBar := bar_index   // 連續爆量時，從最後一根爆量重新計算期限
+        if sameS
+            shortSig := true
+            shortN   := 0
+        else if not na(lvlS) and reclaimBars > 0
+            pendS    := na(pendS) ? lvlS : math.max(pendS, lvlS)
+            pendSBar := bar_index
+
     if longSig
-        label.new(bar_index, low, "爆量收針\n多", style = label.style_label_up, color = color.new(color.lime, 0), textcolor = color.black, size = size.small)
-        alert("爆量收針：殺破支撐後收回（多方機會）", alert.freq_once_per_bar_close)
+        txtL = longN == 0 ? "爆量收針\n多" : "爆量收回\n多（" + str.tostring(longN) + "根）"
+        label.new(bar_index, low, txtL, style = label.style_label_up, color = color.new(color.lime, 0), textcolor = color.black, size = size.small)
+        alert("爆量殺破支撐後收回（多方機會）：" + str.replace_all(txtL, "\n", " "), alert.freq_once_per_bar_close)
     if shortSig
-        label.new(bar_index, high, "爆量收針\n空", style = label.style_label_down, color = color.new(color.fuchsia, 0), textcolor = color.white, size = size.small)
-        alert("爆量收針：突破壓力後收回（空方機會）", alert.freq_once_per_bar_close)
+        txtS = shortN == 0 ? "爆量收針\n空" : "爆量跌回\n空（" + str.tostring(shortN) + "根）"
+        label.new(bar_index, high, txtS, style = label.style_label_down, color = color.new(color.fuchsia, 0), textcolor = color.white, size = size.small)
+        alert("爆量突破壓力後跌回（空方機會）：" + str.replace_all(txtS, "\n", " "), alert.freq_once_per_bar_close)
+
     for z in zones
         if z.touches >= minTouch
             t = zoneTop(z, minH)
