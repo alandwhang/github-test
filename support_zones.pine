@@ -50,7 +50,8 @@ maxWidth = atr[rightBars] * widthMult
 volAvg  = math.max(ta.sma(volume, volLen), ta.sma(volume, volLongLen))
 volBase = volAvg[1]
 isSpike = not na(volBase) and volBase > 0 and volume >= volBase * volMult
-plotshape(showSpike and isSpike, "爆量", shape.circle, location.bottom, color.new(color.yellow, 0), size = size.tiny)
+// 用K棒最低價當數值（而不是 0/1），避免價格座標被拉到 0 附近、整張圖被壓扁
+plotshape(showSpike and isSpike ? low : na, "爆量", shape.circle, location.belowbar, color.new(color.yellow, 0), size = size.tiny)
 
 // 區間的顯示上下緣（太薄的補到最小厚度）
 zoneTop(Zone z, float minH) =>
