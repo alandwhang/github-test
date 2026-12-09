@@ -59,6 +59,7 @@ addPivot(float p, int b, float maxW) =>
             old = zones.shift()
             box.delete(old.bx)
             label.delete(old.lb)
+    true  // 固定回傳值，避免 if/else 兩邊回傳型別不同 (CE10235)
 
 if not na(maxWidth)
     if not na(ph)
